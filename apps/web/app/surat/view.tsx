@@ -17,6 +17,11 @@ import DaftarSuratPage from '@/app/surat/daftar/view';
 import Tab from '@/components/ui/Tab';
 import InlineSelect from '@/components/ui/InlineSelect';
 import { accaQrImageUrl } from '@/lib/qr/acca-qr-config';
+import { suratFileName } from '@acca/shared/surat-document.cjs';
+import {
+    QR_DEFAULT_SIZE_PT, QR_MIN_CM, QR_MAX_CM, cmToPt, ptToCm,
+    parsePageRange, formatPageList, type QrPagePlacement,
+} from '@/lib/surat-qr-pages';
 
 // ── Types ──────────────────────────────────────────────────────
 interface KodeItem { kode: string; nama: string; }
@@ -39,6 +44,19 @@ interface MetaState {
     penandatangan_id: string; penandatangan_nama: string; penandatangan_jabatan: string; penandatangan_nip: string;
     tanggal_ttd: string; jenis_surat: string;
 }
+
+/** Posisi QR di satu halaman: pojok kiri-atas & sisi (persegi), point visual PDF. */
+interface QrPoint { x: number; y: number; size: number; }
+
+/** Geser/kecilkan QR supaya muat di halaman berukuran `page`. */
+const fitQrToPage = (p: QrPoint, page: { w: number; h: number }): QrPoint => {
+    const size = Math.min(p.size, page.w, page.h);
+    return {
+        size,
+        x: Math.max(0, Math.min(p.x, page.w - size)),
+        y: Math.max(0, Math.min(p.y, page.h - size)),
+    };
+};
 
 // ── PengaturanForm (module-level) ──────────────────────────────
 function PengaturanForm({ config, onSave, onCancel }: {
@@ -106,7 +124,9 @@ function PengaturanForm({ config, onSave, onCancel }: {
 
 const SignView = ({
     pdfFile, pdfDoc, numPages, currentPage, setCurrentPage,
-    viewportDims, placement, setPlacement, processing, isSuccess,
+    viewportDims, currentPageSize, currentPlacement, placedPages, removePlacement, clearPlacements,
+    qrSizeCm, handleQrSizeChange, handleApplyAll, handleApplyRange, pageRangeInput, setPageRangeInput,
+    processing, isSuccess,
     generatingNumber, meta, setMeta, suratConfig, guruList, jenisSuratOptions,
     handleFileChange, handleGenerateNomor, handleProcess, handleOverlayClick,
     canvasRef, containerRef, isAdmin, setActiveTab, setShowPengaturan, setShowTemplate,
@@ -140,6 +160,84 @@ const SignView = ({
                         </label>
                     </div>
                 </div>
+
+                {/* QR BANYAK HALAMAN — satu surat, satu QR verifikasi yang sama,
+                    boleh ditempel di beberapa halaman (mis. paraf tiap lembar). */}
+                {pdfFile && numPages > 0 && (
+                    <div className="control-section qr-pages-module">
+                        <label className="section-label"><i className="bi bi-qr-code"></i> Halaman Ber-QR</label>
+                        <p className="qr-pages-hint">
+                            Klik dokumen untuk menempel QR di halaman yang sedang dibuka. Pilih nomor halaman di bawah untuk berpindah.
+                        </p>
+                        <div className="qr-page-chips" role="list" aria-label="Daftar halaman">
+                            {Array.from({ length: numPages }, (_, i) => i + 1).map(p => {
+                                const has = placedPages.includes(p);
+                                return (
+                                    <button
+                                        key={p}
+                                        type="button"
+                                        role="listitem"
+                                        className={`qr-page-chip${has ? ' has-qr' : ''}${p === currentPage ? ' is-current' : ''}`}
+                                        onClick={() => setCurrentPage(p)}
+                                        title={has ? `Halaman ${p} — QR terpasang` : `Halaman ${p} — belum ada QR`}
+                                        aria-current={p === currentPage ? 'page' : undefined}
+                                    >
+                                        {has && <i className="bi bi-qr-code"></i>}{p}
+                                    </button>
+                                );
+                            })}
+                        </div>
+                        <div className="qr-pages-summary">
+                            {placedPages.length === 0
+                                ? 'Belum ada halaman ber-QR.'
+                                : <>QR di <strong>{placedPages.length}</strong> dari {numPages} halaman: {formatPageList(placedPages)}</>}
+                        </div>
+
+                        <label className="tiny-lbl" htmlFor="qrSizeRange" style={{ marginTop: '12px', display: 'flex', justifyContent: 'space-between' }}>
+                            <span>Ukuran QR</span><strong>{qrSizeCm.toFixed(1)} cm</strong>
+                        </label>
+                        <input
+                            id="qrSizeRange"
+                            type="range"
+                            className="qr-size-range"
+                            min={QR_MIN_CM}
+                            max={QR_MAX_CM}
+                            step={0.1}
+                            value={qrSizeCm}
+                            onChange={e => handleQrSizeChange(parseFloat(e.target.value))}
+                        />
+
+                        {numPages > 1 && (
+                            <div className="qr-copy-box">
+                                <div className="tiny-lbl">Salin QR halaman {currentPage} ke:</div>
+                                <button type="button" className="srt-btn srt-btn-secondary srt-btn-sm" disabled={!currentPlacement} onClick={handleApplyAll} style={{ width: '100%' }}>
+                                    <i className="bi bi-files"></i> Semua halaman (1-{numPages})
+                                </button>
+                                <div className="qr-copy-range">
+                                    <input
+                                        className="srt-input"
+                                        placeholder="mis. 1-3, 5"
+                                        value={pageRangeInput}
+                                        onChange={e => setPageRangeInput(e.target.value)}
+                                        onKeyDown={e => { if (e.key === 'Enter' && currentPlacement) { e.preventDefault(); handleApplyRange(); } }}
+                                        disabled={!currentPlacement}
+                                        aria-label="Daftar halaman tujuan"
+                                    />
+                                    <button type="button" className="srt-btn srt-btn-primary srt-btn-sm" disabled={!currentPlacement || !pageRangeInput.trim()} onClick={handleApplyRange}>
+                                        Terapkan
+                                    </button>
+                                </div>
+                                {!currentPlacement && <div className="qr-pages-hint">Tempel QR di halaman ini dulu untuk menyalin posisinya.</div>}
+                            </div>
+                        )}
+
+                        {placedPages.length > 0 && (
+                            <button type="button" className="srt-btn srt-btn-danger srt-btn-sm" onClick={clearPlacements} style={{ width: '100%', marginTop: '10px' }}>
+                                <i className="bi bi-trash"></i> Hapus QR di semua halaman
+                            </button>
+                        )}
+                    </div>
+                )}
 
                 <div className="control-section numbering-module">
                     <label className="section-label"><i className="bi bi-hash"></i> Penomoran Resmi Sistem</label>
@@ -289,7 +387,10 @@ const SignView = ({
                 {numPages > 1 && (
                     <div className="viewer-toolbar">
                         <button disabled={currentPage <= 1} onClick={() => setCurrentPage((p: number) => p - 1)} className="page-btn"><i className="bi bi-chevron-left"></i></button>
-                        <span className="page-indicator">Hal <strong>{currentPage}</strong> / {numPages}</span>
+                        <span className="page-indicator">
+                            Hal <strong>{currentPage}</strong> / {numPages}
+                            {currentPlacement && <i className="bi bi-qr-code" title="Halaman ini ber-QR" style={{ marginLeft: '6px', color: '#60a5fa' }}></i>}
+                        </span>
                         <button disabled={currentPage >= numPages} onClick={() => setCurrentPage((p: number) => p + 1)} className="page-btn"><i className="bi bi-chevron-right"></i></button>
                     </div>
                 )}
@@ -301,15 +402,24 @@ const SignView = ({
                             <p>Untuk memulai penentuan posisi QR Code</p>
                         </div>
                     ) : (
-                        <div className="pdf-relative-wrapper" style={{ width: viewportDims.width || 'auto', height: viewportDims.height || 'auto', minWidth: '100px', minHeight: '100px' }}>
+                        /* Tinggi wrapper sengaja TIDAK dipatok: kanvas bisa menyusut
+                           (max-width:100%) dan tinggi overlay harus ikut kanvas.
+                           Kotak QR diposisikan dalam persen ukuran halaman, jadi
+                           pratinjaunya selalu sama dengan hasil stempel di PDF. */
+                        <div className="pdf-relative-wrapper" style={{ width: viewportDims.width || 'auto', minWidth: '100px', minHeight: '100px' }}>
                             <canvas ref={canvasRef} className="main-pdf-canvas" />
                             <div className="pdf-interactive-overlay" onClick={handleOverlayClick}>
-                                {placement && (
-                                    <div className="qr-placeholder-box" style={{ left: placement.x, top: placement.y, width: placement.w, height: placement.h }}>
+                                {currentPlacement && currentPageSize && (
+                                    <div className="qr-placeholder-box" style={{
+                                        left: `${(currentPlacement.x / currentPageSize.w) * 100}%`,
+                                        top: `${(currentPlacement.y / currentPageSize.h) * 100}%`,
+                                        width: `${(currentPlacement.size / currentPageSize.w) * 100}%`,
+                                        height: `${(currentPlacement.size / currentPageSize.h) * 100}%`,
+                                    }}>
                                         <img src={accaQrImageUrl('ACCA_PREVIEW_FOR_POSITION')} alt="Preview QR" style={{ width: '100%', height: '100%', objectFit: 'contain', display: 'block', opacity: 0.9, pointerEvents: 'none' }} />
                                         <div className="box-label">Verifikasi Digital</div>
                                         <div className="box-hint"><i className="bi bi-arrows-move"></i> Tekan ⬆⬇⬅➡</div>
-                                        <div className="box-remove" onClick={e => { e.stopPropagation(); setPlacement(null); }}><i className="bi bi-x-circle-fill"></i></div>
+                                        <div className="box-remove" title="Hapus QR di halaman ini" onClick={e => { e.stopPropagation(); removePlacement(currentPage); }}><i className="bi bi-x-circle-fill"></i></div>
                                     </div>
                                 )}
                             </div>
@@ -328,7 +438,7 @@ const SignView = ({
             `disabled` di banner. Selama memproses tombolnya sengaja TETAP ada
             (bukan disembunyikan) supaya umpan baliknya terlihat; kliknya yang
             dijaga. */}
-        {pdfFile && placement && (
+        {pdfFile && placedPages.length > 0 && (
             <DesktopFab
                 label={(processing || isSuccess) ? 'Memproses...' : 'Daftarkan'}
                 mobileLabel={(processing || isSuccess) ? 'Proses' : 'Daftarkan'}
@@ -499,9 +609,15 @@ export default function SuratPage() {
     const [numPages, setNumPages] = useState(0);
     const [currentPage, setCurrentPage] = useState(1);
     const [viewportDims, setViewportDims] = useState({ width: 0, height: 0 });
-    const [pagePhysicalDims, setPagePhysicalDims] = useState({ width: 0, height: 0 }); // PDF page actual size in points
     const [renderScale, setRenderScale] = useState(1); // How much PDF was scaled to fit container
-    const [placement, setPlacement] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
+    // Posisi QR per halaman (kunci = nomor halaman 1-based), dalam point visual
+    // PDF — bukan piksel kanvas — supaya tetap benar walau lebar kanvas berubah
+    // dan bisa disalin antarhalaman yang ukurannya berbeda.
+    const [placements, setPlacements] = useState<Record<number, QrPoint>>({});
+    // Ukuran visual tiap halaman (point), indeks 0 = halaman 1.
+    const [pageSizes, setPageSizes] = useState<{ w: number; h: number }[]>([]);
+    const [qrSizeCm, setQrSizeCm] = useState(ptToCm(QR_DEFAULT_SIZE_PT));
+    const [pageRangeInput, setPageRangeInput] = useState('');
     const [processing, setProcessing] = useState(false);
     const [isSuccess, setIsSuccess] = useState(false);
     const [generatingNumber, setGeneratingNumber] = useState(false);
@@ -710,7 +826,9 @@ export default function SuratPage() {
         setPdfDoc(null);
         setNumPages(0);
         setViewportDims({ width: 0, height: 0 });
-        setPlacement(null);
+        setPlacements({});
+        setPageSizes([]);
+        setPageRangeInput('');
         setIsSuccess(false);
         await loadPdfDocument(file);
     };
@@ -734,6 +852,18 @@ export default function SuratPage() {
                 await pdf.destroy();
                 return;
             }
+            // Ukuran visual semua halaman, dipakai saat QR disalin ke halaman
+            // lain yang belum pernah dirender (bisa beda ukuran/orientasi).
+            const sizes: { w: number; h: number }[] = [];
+            for (let i = 1; i <= pdf.numPages; i++) {
+                const vp = (await pdf.getPage(i)).getViewport({ scale: 1 });
+                sizes.push({ w: vp.width, h: vp.height });
+            }
+            if (loadId !== pdfLoadId.current) {
+                await pdf.destroy();
+                return;
+            }
+            setPageSizes(sizes);
             setPdfDoc(pdf);
             setNumPages(pdf.numPages);
             setCurrentPage(1);
@@ -770,8 +900,6 @@ export default function SuratPage() {
             canvas.height = viewport.height;
             canvas.width = viewport.width;
             setViewportDims({ width: viewport.width, height: viewport.height });
-            // Simpan dimensi asli PDF (dalam point) & scale factor
-            setPagePhysicalDims({ width: originalViewport.width, height: originalViewport.height });
             setRenderScale(scale > 0 ? scale : 1.0);
 
             await page.render({ canvasContext: ctx, viewport }).promise;
@@ -798,76 +926,153 @@ export default function SuratPage() {
         return () => document.removeEventListener('mousedown', handleClick);
     }, [guruSearchOpen]);
 
-    // ─── Keyboard arrow controls for QR placement ───
+    const currentPlacement: QrPoint | null = placements[currentPage] || null;
+    const placedPages = Object.keys(placements).map(Number).sort((a, b) => a - b);
+
+    // ─── Keyboard arrow controls for QR placement (halaman yang sedang dibuka) ───
     useEffect(() => {
-        if (!placement) return;
+        if (!currentPlacement) return;
         const handleKeyDown = (e: KeyboardEvent) => {
-            const step = 5; // pixel per tekan
-            const maxX = viewportDims.width - placement.w;
-            const maxY = viewportDims.height - placement.h;
-            let { x, y } = placement;
+            // Jangan curi panah saat pengguna sedang mengetik di isian.
+            const target = e.target as HTMLElement | null;
+            if (target && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName))) return;
+            const step = 5 / (renderScale || 1); // 5 px layar per tekan, dalam point
+            let { x, y } = currentPlacement;
             switch (e.key) {
-                case 'ArrowLeft':  e.preventDefault(); x = Math.max(0, x - step); break;
-                case 'ArrowRight': e.preventDefault(); x = Math.min(maxX, x + step); break;
-                case 'ArrowUp':    e.preventDefault(); y = Math.max(0, y - step); break;
-                case 'ArrowDown':  e.preventDefault(); y = Math.min(maxY, y + step); break;
+                case 'ArrowLeft':  x -= step; break;
+                case 'ArrowRight': x += step; break;
+                case 'ArrowUp':    y -= step; break;
+                case 'ArrowDown':  y += step; break;
                 default: return;
             }
-            setPlacement(prev => prev ? { ...prev, x, y } : null);
+            e.preventDefault();
+            const page = pageSizes[currentPage - 1];
+            const next = page ? fitQrToPage({ ...currentPlacement, x, y }, page) : { ...currentPlacement, x, y };
+            setPlacements(prev => ({ ...prev, [currentPage]: next }));
         };
         window.addEventListener('keydown', handleKeyDown);
         return () => window.removeEventListener('keydown', handleKeyDown);
-    }, [placement, viewportDims]);
+    }, [currentPlacement, currentPage, renderScale, pageSizes]);
 
     const handleOverlayClick = (e: React.MouseEvent<HTMLDivElement>) => {
         if (!viewportDims.width || !canvasRef.current) return;
-        // Measure from BOTH the overlay rect AND the actual canvas rect
-        // so we can compare and see which one aligns with the user's visual click
-        const overlayRect = e.currentTarget.getBoundingClientRect();
+        const page = pageSizes[currentPage - 1];
+        if (!page) return;
+        // Ukur dari kanvas yang benar-benar tampil: lebar CSS-nya bisa lebih
+        // kecil dari canvas.width, jadi skala layar→point dihitung dari rect.
         const canvasRect = canvasRef.current.getBoundingClientRect();
-        const size = Math.round(56.7 * (renderScale || 1.0));
+        const pxPerPt = canvasRect.width / page.w;
+        if (!pxPerPt) return;
+        const size = cmToPt(qrSizeCm);
+        const cx = (e.clientX - canvasRect.left) / pxPerPt;
+        const cy = (e.clientY - canvasRect.top) / pxPerPt;
+        setPlacements(prev => ({ ...prev, [currentPage]: fitQrToPage({ x: cx - size / 2, y: cy - size / 2, size }, page) }));
+    };
 
-        // Click relative to overlay (original approach)
-        const ovX = e.clientX - overlayRect.left;
-        const ovY = e.clientY - overlayRect.top;
-        // Click relative to canvas
-        const cvX = e.clientX - canvasRect.left;
-        const cvY = e.clientY - canvasRect.top;
+    // Ukuran QR: mengubah QR di halaman ini (bila ada) dan jadi ukuran bawaan
+    // untuk QR berikutnya. Diperbesar dari titik tengah supaya tidak "lari".
+    const handleQrSizeChange = (cm: number) => {
+        setQrSizeCm(cm);
+        const page = pageSizes[currentPage - 1];
+        if (!currentPlacement || !page) return;
+        const size = cmToPt(cm);
+        const delta = (size - currentPlacement.size) / 2;
+        setPlacements(prev => ({
+            ...prev,
+            [currentPage]: fitQrToPage({ x: currentPlacement.x - delta, y: currentPlacement.y - delta, size }, page),
+        }));
+    };
 
-        // Place using canvas-relative coords (more accurate since canvas IS the PDF rendered)
-        let x = cvX - size / 2;
-        let y = cvY - size / 2;
-        x = Math.max(0, Math.min(x, canvasRect.width - size));
-        y = Math.max(0, Math.min(y, canvasRect.height - size));
+    // Salin posisi & ukuran QR halaman ini ke halaman lain. Posisi dijaga
+    // relatif terhadap pojok kanan-bawah bila QR ada di separuh kanan/bawah
+    // halaman, supaya pada halaman berukuran beda (mis. A4 vs F4) QR yang
+    // ditaruh di pojok kanan-bawah tetap menempel di pojok kanan-bawah.
+    const applyToPages = (targetPages: number[]) => {
+        const src = currentPlacement;
+        const srcPage = pageSizes[currentPage - 1];
+        if (!src || !srcPage) return;
+        const anchorRight = src.x + src.size / 2 > srcPage.w / 2;
+        const anchorBottom = src.y + src.size / 2 > srcPage.h / 2;
+        const right = srcPage.w - src.x;
+        const bottom = srcPage.h - src.y;
+        setPlacements(prev => {
+            const next = { ...prev };
+            for (const p of targetPages) {
+                const page = pageSizes[p - 1];
+                if (!page) continue;
+                next[p] = fitQrToPage({
+                    size: src.size,
+                    x: anchorRight ? page.w - right : src.x,
+                    y: anchorBottom ? page.h - bottom : src.y,
+                }, page);
+            }
+            return next;
+        });
+    };
 
-        console.log(`[QR-DBG] canvasRect=(${canvasRect.left.toFixed(0)},${canvasRect.top.toFixed(0)}) ${canvasRect.width.toFixed(0)}x${canvasRect.height.toFixed(0)}`);
-        console.log(`[QR-DBG] overlayRect=(${overlayRect.left.toFixed(0)},${overlayRect.top.toFixed(0)}) ${overlayRect.width.toFixed(0)}x${overlayRect.height.toFixed(0)}`);
-        console.log(`[QR-DBG] clickRel=Ov(${ovX.toFixed(0)},${ovY.toFixed(0)}) Cv(${cvX.toFixed(0)},${cvY.toFixed(0)}) size=${size} placement=(${x},${y})`);
-        console.log(`[QR-DBG] renderScale=${renderScale} vDims=${viewportDims.width}x${viewportDims.height} pPhys=${pagePhysicalDims.width}x${pagePhysicalDims.height}`);
+    const handleApplyAll = () => applyToPages(Array.from({ length: numPages }, (_, i) => i + 1));
 
-        setPlacement({ x, y, w: size, h: size });
+    const handleApplyRange = () => {
+        try {
+            const pages = parsePageRange(pageRangeInput, numPages);
+            applyToPages(pages);
+            Swal.fire({ icon: 'success', title: 'QR disalin', text: `Ke halaman ${formatPageList(pages)}`, toast: true, position: 'top-end', timer: 2500, showConfirmButton: false });
+        } catch (err: any) {
+            Swal.fire('Daftar Halaman', err.message, 'warning');
+        }
+    };
+
+    const removePlacement = (pageNum: number) => setPlacements(prev => {
+        const next = { ...prev };
+        delete next[pageNum];
+        return next;
+    });
+
+    const downloadSignedSurat = async (suratId: string) => {
+        const res = await fetch(`/api/surat/download?id=${encodeURIComponent(suratId)}`);
+        if (!res.ok) throw new Error((await res.text()) || 'Berkas surat gagal diunduh.');
+        const disposition = res.headers.get('content-disposition') || '';
+        const named = /filename\*=UTF-8''([^;]+)/i.exec(disposition) || /filename="([^"]+)"/i.exec(disposition);
+        const fileName = named ? decodeURIComponent(named[1]) : suratFileName(meta.nomor_surat, meta.perkara);
+        const objectUrl = window.URL.createObjectURL(await res.blob());
+        const link = document.createElement('a');
+        link.href = objectUrl;
+        link.download = fileName;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        window.URL.revokeObjectURL(objectUrl);
     };
 
     const handleProcess = async () => {
         if (processing || isSuccess) return;
-        if (!pdfFile || !placement) return Swal.fire('Validasi', 'Pilih file & klik lokasi QR.', 'warning');
+        if (!pdfFile || placedPages.length === 0) return Swal.fire('Validasi', 'Pilih file & klik lokasi QR minimal di satu halaman.', 'warning');
         if (!meta.penandatangan_id) return Swal.fire('Validasi', 'Pilih penandatangan.', 'warning');
         if (!meta.nomor_surat || !meta.perkara) return Swal.fire('Validasi', 'Isi minimal Nomor Surat dan Perihal.', 'warning');
+
+        // Konfirmasi halaman bila QR dipasang di lebih dari satu halaman.
+        if (placedPages.length > 1) {
+            const confirm = await Swal.fire({
+                icon: 'question',
+                title: 'Bubuhkan QR?',
+                html: `QR verifikasi akan ditempel di <strong>${placedPages.length} halaman</strong>: ${formatPageList(placedPages)}.`,
+                showCancelButton: true,
+                confirmButtonText: 'Ya, Daftarkan',
+                cancelButtonText: 'Periksa Lagi',
+                confirmButtonColor: '#3083FF',
+            });
+            if (!confirm.isConfirmed) return;
+        }
+
         setProcessing(true);
         try {
-            // CRITICAL: measure ACTUAL rendered canvas dimensions at submit time.
-            // canvas.width is set in logical pixels, but CSS may scale it down
-            // (e.g., container has padding or scrollbar). getBoundingClientRect()
-            // gives the rendered px that matches what the user actually sees.
-            const canvasEl = canvasRef.current;
-            const actualW = canvasEl ? Math.round(canvasEl.getBoundingClientRect().width) : viewportDims.width;
-            const actualH = canvasEl ? Math.round(canvasEl.getBoundingClientRect().height) : viewportDims.height;
-            // pagePhysicalWidth/Height: actual rendered canvas px / renderScale = PDF pt
-            // This is what the server uses as the scale denominator
-            const physW = Math.round(actualW / (renderScale || 1));
-            const physH = Math.round(actualH / (renderScale || 1));
-
-            console.log(`[Sign] ACTUAL canvas=${actualW}x${actualH} physW=${physW}x${physH} renderScale=${renderScale} placement=(${placement.x},${placement.y}) ${placement.w}x${placement.h}`);
+            // Dikirim dalam point visual PDF; pageWidth/pageHeight = ukuran
+            // visual halaman yang sama, dipakai server sebagai penyebut skala.
+            const payloadPlacements: QrPagePlacement[] = placedPages.map(pageNum => {
+                const p = placements[pageNum];
+                const page = pageSizes[pageNum - 1];
+                return { pageNum, x: p.x, y: p.y, width: p.size, height: p.size, pageWidth: page.w, pageHeight: page.h };
+            });
 
             const currentUser = await getCurrentUser();
             const formData = new FormData();
@@ -875,8 +1080,7 @@ export default function SuratPage() {
             formData.append('data', JSON.stringify({
                 suratData: { nomor_surat: meta.nomor_surat, nomor_urut: meta.nomor_urut || parseInt(meta.nomor_surat.split('/')[0]) || 1, nomor_kode1: meta.nomor_kode1, nomor_kode2: meta.nomor_kode2, nomor_kode3: meta.nomor_kode3, perkara: meta.perkara, kepada: meta.kepada, pejabat_id: meta.penandatangan_id, pejabat_nama: meta.penandatangan_nama, pejabat_jabatan: meta.penandatangan_jabatan, pejabat_nip: meta.penandatangan_nip, tanggal_ttd: meta.tanggal_ttd, jenis_surat: meta.jenis_surat },
                 userId: currentUser?.auth_id || currentUser?.id,
-                placement: { x: placement.x, y: placement.y, width: placement.w, height: placement.h, pageNum: currentPage, pageWidth: actualW, pageHeight: actualH, pagePhysicalWidth: physW, pagePhysicalHeight: physH },
-                baseUrl: window.location.origin,
+                placements: payloadPlacements,
             }));
             Swal.fire({
                 title: 'Memproses...',
@@ -897,7 +1101,20 @@ export default function SuratPage() {
             Swal.close();
             if (!res.ok || !result.ok) throw new Error(result.error || 'Proses gagal');
             setIsSuccess(true);
-            await Swal.fire({ icon: 'success', title: 'Berhasil!', text: result.message || 'Dokumen berhasil ditandatangani.', confirmButtonColor: '#3083FF', confirmButtonText: 'Lihat Hasil' });
+            const done = await Swal.fire({
+                icon: 'success',
+                title: 'Berhasil!',
+                text: result.message || 'Dokumen berhasil ditandatangani.',
+                showDenyButton: true,
+                confirmButtonColor: '#3083FF',
+                confirmButtonText: '<i class="bi bi-download"></i> Unduh PDF',
+                denyButtonText: 'Lihat Daftar',
+                denyButtonColor: '#64748b',
+            });
+            if (done.isConfirmed && result.suratId) {
+                try { await downloadSignedSurat(result.suratId); }
+                catch (err: any) { Swal.fire('Gagal Mengunduh', err?.message || 'Berkas surat tidak dapat diunduh.', 'error'); }
+            }
             setActiveTab('daftar');
         } catch (e: any) { Swal.fire('Gagal', e.message, 'error'); }
         finally { setProcessing(false); }
@@ -1050,7 +1267,12 @@ export default function SuratPage() {
                 <SignView
                     pdfFile={pdfFile} pdfDoc={pdfDoc} numPages={numPages}
                     currentPage={currentPage} setCurrentPage={setCurrentPage}
-                    viewportDims={viewportDims} placement={placement} setPlacement={setPlacement}
+                    viewportDims={viewportDims} currentPageSize={pageSizes[currentPage - 1]}
+                    currentPlacement={currentPlacement} placedPages={placedPages}
+                    removePlacement={removePlacement} clearPlacements={() => setPlacements({})}
+                    qrSizeCm={qrSizeCm} handleQrSizeChange={handleQrSizeChange}
+                    handleApplyAll={handleApplyAll} handleApplyRange={handleApplyRange}
+                    pageRangeInput={pageRangeInput} setPageRangeInput={setPageRangeInput}
                     processing={processing} isSuccess={isSuccess} generatingNumber={generatingNumber}
                     meta={meta} setMeta={setMeta} suratConfig={suratConfig} guruList={guruList}
                     jenisSuratOptions={jenisSuratOptions}

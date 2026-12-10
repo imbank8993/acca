@@ -2591,6 +2591,109 @@
     pointer-events: none;
 }
 
+/* ── QR di banyak halaman (panel "Halaman Ber-QR") ── */
+.qr-pages-hint {
+    margin: 0 0 8px;
+    font-size: 0.72rem;
+    line-height: 1.45;
+    color: var(--srt-muted);
+}
+
+.qr-page-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    max-height: 132px;
+    overflow-y: auto;
+    padding: 2px;
+}
+
+.qr-page-chip {
+    min-width: 34px;
+    height: 30px;
+    padding: 0 8px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    border-radius: 8px;
+    border: 1px solid var(--srt-border-strong);
+    background: var(--srt-surface);
+    color: var(--srt-text);
+    font-size: 0.75rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+
+.qr-page-chip i { font-size: 0.7rem; }
+.qr-page-chip:hover { border-color: var(--srt-primary); }
+
+.qr-page-chip.has-qr {
+    background: var(--srt-primary-light);
+    border-color: var(--srt-primary);
+    color: var(--srt-primary);
+}
+
+.qr-page-chip.is-current {
+    outline: 2px solid var(--srt-primary);
+    outline-offset: 1px;
+}
+
+.qr-page-chip.is-current.has-qr {
+    background: var(--srt-primary);
+    color: #fff;
+}
+
+.qr-pages-summary {
+    margin-top: 8px;
+    font-size: 0.75rem;
+    color: var(--srt-text);
+    overflow-wrap: anywhere;
+}
+
+.qr-size-range {
+    width: 100%;
+    accent-color: var(--srt-primary);
+}
+
+.qr-copy-box {
+    margin-top: 12px;
+    padding-top: 10px;
+    border-top: 1px dashed var(--srt-border);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.qr-copy-range {
+    display: flex;
+    gap: 6px;
+}
+
+.qr-copy-range .srt-input {
+    flex: 1;
+    min-width: 0;
+    height: 34px;
+}
+
+.dark .qr-page-chip {
+    background: #0b1329;
+    border-color: rgba(59, 130, 246, 0.45);
+    color: #e2e8f0;
+}
+
+.dark .qr-page-chip.has-qr {
+    background: rgba(37, 99, 235, 0.25);
+    border-color: #3b82f6;
+    color: #93c5fd;
+}
+
+.dark .qr-page-chip.is-current.has-qr {
+    background: #2563eb;
+    color: #fff;
+}
+
 .empty-placeholder {
     margin-top: 20vh;
     text-align: center;
