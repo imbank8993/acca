@@ -268,6 +268,7 @@ function getJenisNama(kode: string): string {
         'REKOMENDASI': 'Surat Rekomendasi',
         'IZIN': 'Surat Izin',
         'BERITA_ACARA': 'Berita Acara',
+        'LAPORAN': 'Laporan',
     };
     return map[kode] || 'SURAT';
 }
