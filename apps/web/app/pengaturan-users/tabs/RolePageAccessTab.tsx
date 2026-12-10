@@ -11,6 +11,12 @@
  *    saja. Diambil dari peta semua role (`GET /api/admin/role-pages` tanpa
  *    parameter), jadi tidak butuh endpoint baru.
  *
+ * Akses per user: selain lewat role, setiap halaman bisa dibuka untuk user
+ * tertentu (atau user tertentu dikecualikan) tanpa mengubah rolenya. Disimpan
+ * di `users.page_overrides` lewat `/api/admin/page-users`, langsung saat
+ * tombol Simpan di modal "Akses per user" ditekan (terpisah dari bilah simpan
+ * role). Pengecualian mengalahkan izin role.
+ *
  * Pengaturan tema dan tampilan Grup/Rata sidebar tetap disimpan bersama akses
  * halaman (satu PUT), tetapi dipindah ke modal "Tema dan sidebar" supaya bilah
  * utama hanya berisi hal yang paling sering diubah.
@@ -28,6 +34,7 @@ import { useModalBlur } from '@/components/ModalBlurProvider'
 import { Spinner } from '@/components/ui/Spinner'
 import { useIsMobile } from '@/hooks/use-breakpoint'
 import { RiArrowDropDownFill } from 'react-icons/ri'
+import SearchableSelect, { type Option } from '@/components/ui/SearchableSelect'
 import type { ThemeMode } from '@/lib/theme-roles'
 
 const ADMIN_ROLES = new Set(['ADMIN', 'ADMINISTRATOR'])
@@ -38,10 +45,25 @@ const snapshot = (pages: Set<string>, flat: Set<string>) =>
   JSON.stringify({ p: [...pages].sort(), f: [...flat].sort() })
 
 interface UserItem {
-  id?: number
+  id?: number | string
   roles?: string[]
   role?: string
+  nama?: string
+  nama_lengkap?: string
+  username?: string
+  nip?: string
+  nisn?: string
 }
+
+/** User yang diberi / dikecualikan per halaman (dari `users.page_overrides`). */
+interface PageUserRef {
+  id: string
+  nama: string
+  nip?: string
+  role?: string
+  aktif?: boolean
+}
+type PageUsersMap = Record<string, { add: PageUserRef[]; remove: PageUserRef[] }>
 
 interface RoleSelectOption {
   value: string
@@ -91,11 +113,30 @@ export default function RolePageAccessTab({ onDirtyChange }: { onDirtyChange?: (
   const [bulkSelectedRoles, setBulkSelectedRoles] = useState<string[]>([])
   const [bulkSaving, setBulkSaving] = useState(false)
 
+  // Akses per user: peta halaman → user tambahan / dikecualikan.
+  const [pageUsers, setPageUsers] = useState<PageUsersMap>({})
+  const [pageUsersState, setPageUsersState] = useState<'loading' | 'ready' | 'error'>('loading')
+  const [userEditPage, setUserEditPage] = useState<string | null>(null)
+  const [draftAdd, setDraftAdd] = useState<string[]>([])
+  const [draftRemove, setDraftRemove] = useState<string[]>([])
+  const [savingUsers, setSavingUsers] = useState(false)
+
   const { registerModal } = useModalBlur()
 
   useEffect(() => {
-    if (showBulkModal || showSettings) return registerModal()
-  }, [showBulkModal, showSettings, registerModal])
+    if (showBulkModal || showSettings || userEditPage) return registerModal()
+  }, [showBulkModal, showSettings, userEditPage, registerModal])
+
+  useEffect(() => {
+    fetch('/api/admin/page-users')
+      .then(r => r.json())
+      .then(d => {
+        if (!d?.ok || !d.map || typeof d.map !== 'object') throw new Error()
+        setPageUsers(d.map)
+        setPageUsersState('ready')
+      })
+      .catch(() => setPageUsersState('error'))
+  }, [])
 
   // Shared menu structure + label overrides from "Susun Menu" (keeps both tabs in sync).
   const [groups, setGroups] = useState<MenuGroupDef[]>(MENU_GROUPS)
@@ -397,6 +438,126 @@ export default function RolePageAccessTab({ onDirtyChange }: { onDirtyChange?: (
     }
   }
 
+  /* ── Akses per user ── */
+
+  const userRoles = (u: UserItem) =>
+    (Array.isArray(u.roles) && u.roles.length ? u.roles : String(u.role || '').split(/[,|]/)).map(r => r.trim().toUpperCase()).filter(Boolean)
+
+  // Semua user yang diketahui (daftar pengguna + yang sudah tersimpan di override).
+  const userIndex = useMemo(() => {
+    const map = new Map<string, { nama: string; sub: string; isAdmin: boolean }>()
+    users.forEach(u => {
+      if (u.id === undefined || u.id === null || u.id === '') return
+      const roles = userRoles(u)
+      const ident = u.nip ? `NIP: ${u.nip}` : u.nisn ? `NISN: ${u.nisn}` : u.username || ''
+      map.set(String(u.id), {
+        nama: u.nama_lengkap || u.nama || u.username || `User #${u.id}`,
+        sub: [ident, roles.map(formatRoleDisplay).join(', ')].filter(Boolean).join(' · '),
+        isAdmin: roles.some(r => ADMIN_ROLES.has(r)),
+      })
+    })
+    Object.values(pageUsers).forEach(e => [...e.add, ...e.remove].forEach(u => {
+      if (map.has(u.id)) return
+      const roles = String(u.role || '').split(/[,|]/).map(r => r.trim().toUpperCase()).filter(Boolean)
+      map.set(u.id, {
+        nama: u.nama || `User #${u.id}`,
+        sub: [u.nip, u.aktif === false ? 'nonaktif' : ''].filter(Boolean).join(' · '),
+        isAdmin: roles.some(r => ADMIN_ROLES.has(r)),
+      })
+    }))
+    return map
+  }, [users, pageUsers])
+
+  const userOptions: Option[] = useMemo(
+    () => [...userIndex.entries()].map(([value, u]) => ({ value, label: u.nama, subLabel: u.sub })).sort((a, b) => a.label.localeCompare(b.label, 'id')),
+    [userIndex]
+  )
+  // Admin tidak bisa dikecualikan (ditolak backend juga).
+  const revokeOptions = useMemo(() => userOptions.filter(o => !userIndex.get(String(o.value))?.isAdmin), [userOptions, userIndex])
+
+  const userName = (id: string) => userIndex.get(id)?.nama || `User #${id}`
+
+  const openUserEditor = (pageId: string) => {
+    if (pageUsersState !== 'ready') {
+      Swal.fire('Belum siap', 'Daftar akses per user gagal dimuat. Muat ulang halaman lebih dulu.', 'warning')
+      return
+    }
+    const entry = pageUsers[pageId]
+    setDraftAdd((entry?.add || []).map(u => u.id))
+    setDraftRemove((entry?.remove || []).map(u => u.id))
+    setUserEditPage(pageId)
+  }
+
+  const closeUserEditor = () => { if (!savingUsers) setUserEditPage(null) }
+
+  const pickUsers = (value: string | number | (string | number)[], revoke: boolean) => {
+    const ids = [...new Set((Array.isArray(value) ? value : [value]).map(String).filter(Boolean))]
+    if (revoke) {
+      setDraftRemove(ids)
+      setDraftAdd(prev => prev.filter(id => !ids.includes(id)))
+    } else {
+      setDraftAdd(ids)
+      setDraftRemove(prev => prev.filter(id => !ids.includes(id)))
+    }
+  }
+
+  const userDraftDirty = useMemo(() => {
+    if (!userEditPage) return false
+    const entry = pageUsers[userEditPage]
+    const same = (a: string[], b: string[]) => a.length === b.length && a.every(x => b.includes(x))
+    return !same(draftAdd, (entry?.add || []).map(u => u.id)) || !same(draftRemove, (entry?.remove || []).map(u => u.id))
+  }, [userEditPage, pageUsers, draftAdd, draftRemove])
+
+  const saveUserAccess = async () => {
+    if (!userEditPage || savingUsers) return
+    const pageId = userEditPage
+    setSavingUsers(true)
+    try {
+      const res = await fetch('/api/admin/page-users', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pageId, userIds: draftAdd, revokedUserIds: draftRemove }),
+      })
+      const d = await res.json().catch(() => ({}))
+      if (!res.ok || !d?.ok) throw new Error(d?.error || 'Gagal menyimpan akses per user')
+      const ref = (id: string): PageUserRef => ({ id, nama: userName(id) })
+      setPageUsers(prev => {
+        const next = { ...prev }
+        if (draftAdd.length || draftRemove.length) next[pageId] = { add: draftAdd.map(ref), remove: draftRemove.map(ref) }
+        else delete next[pageId]
+        return next
+      })
+      setUserEditPage(null)
+      Swal.fire({ icon: 'success', title: 'Tersimpan', text: `Akses per user untuk ${effectiveLabel(pageId)} tersimpan.`, timer: 2000, showConfirmButton: false })
+    } catch (e: unknown) {
+      Swal.fire('Error', e instanceof Error ? e.message : 'Gagal menyimpan akses per user', 'error')
+    } finally {
+      setSavingUsers(false)
+    }
+  }
+
+  /** Tombol kecil "+N / −N user" di setiap baris halaman. */
+  const userAccessButton = (p: string) => {
+    const entry = pageUsers[p]
+    const addN = entry?.add.length || 0
+    const removeN = entry?.remove.length || 0
+    const label = effectiveLabel(p)
+    return (
+      <button
+        type="button"
+        className={`rpa__userBtn ${addN || removeN ? 'hasUsers' : ''}`}
+        onClick={e => { e.preventDefault(); e.stopPropagation(); openUserEditor(p) }}
+        disabled={pageUsersState !== 'ready'}
+        title={addN || removeN ? `${addN} user diberi akses, ${removeN} dikecualikan — klik untuk mengatur` : 'Atur akses untuk user tertentu'}
+        aria-label={`Atur akses per user untuk ${label}`}
+      >
+        <i className="bi bi-person-plus"></i>
+        {addN > 0 && <span className="rpa__userN rpa__userN--add">+{addN}</span>}
+        {removeN > 0 && <span className="rpa__userN rpa__userN--remove">−{removeN}</span>}
+      </button>
+    )
+  }
+
   const totalPages = new Set(groups.flatMap(group => group.pages)).size
 
   const nonAdminRoleOptions: RoleSelectOption[] = useMemo(() => roles
@@ -585,6 +746,7 @@ export default function RolePageAccessTab({ onDirtyChange }: { onDirtyChange?: (
                           <i className="bi bi-exclamation-triangle"></i><span className="rpa__tagText">belum ada hak fungsi</span>
                         </span>
                       )}
+                      {userAccessButton(p)}
                       <input type="checkbox" className="rpa__srOnly" checked={on} disabled={!editable} onChange={() => togglePage(p)} />
                       <span className={`rpa__switch ${on ? 'isOn' : ''}`} aria-hidden="true"></span>
                     </label>
@@ -619,7 +781,7 @@ export default function RolePageAccessTab({ onDirtyChange }: { onDirtyChange?: (
       <div className="rpa__panelHead">
         <div className="rpa__titleBlock">
           <div className="rpa__title">Per halaman</div>
-          <div className="rpa__muted">Role yang membuka setiap halaman. Ketuk nama role untuk mengubah aksesnya.</div>
+          <div className="rpa__muted">Role dan user yang membuka setiap halaman. Ketuk nama role untuk mengubah aksesnya, atau tombol <i className="bi bi-person-plus"></i> untuk memilih user tertentu.</div>
         </div>
       </div>
       <div className="rpa__tools">
@@ -639,15 +801,27 @@ export default function RolePageAccessTab({ onDirtyChange }: { onDirtyChange?: (
             </div>
             {group.pages.map(p => {
               const holders = (rolesByPage[p] || []).filter(r => !ADMIN_ROLES.has(r.toUpperCase()))
+              const extra = pageUsers[p]
               return (
                 <div key={p} className="rpa__row rpa__row--page">
                   <span className="rpa__rowLabel">{effectiveLabel(p)}</span>
                   <span className="rpa__holders">
-                    {holders.length === 0
+                    {holders.length === 0 && !extra?.add.length
                       ? <span className="rpa__muted">hanya Admin</span>
                       : holders.map(r => (
                         <button key={r} type="button" className="rpa__roleChip" onClick={() => void changeRole(r)}>{formatRoleDisplay(r)}</button>
                       ))}
+                    {extra?.add.map(u => (
+                      <span key={`a${u.id}`} className="rpa__userChip rpa__userChip--add" title="Diberi akses per user">
+                        <i className="bi bi-person-check"></i>{userName(u.id)}
+                      </span>
+                    ))}
+                    {extra?.remove.map(u => (
+                      <span key={`r${u.id}`} className="rpa__userChip rpa__userChip--remove" title="Dikecualikan — tidak bisa membuka halaman ini walau rolenya mengizinkan">
+                        <i className="bi bi-person-slash"></i>{userName(u.id)}
+                      </span>
+                    ))}
+                    {userAccessButton(p)}
                   </span>
                 </div>
               )
@@ -735,6 +909,61 @@ export default function RolePageAccessTab({ onDirtyChange }: { onDirtyChange?: (
           </ModalBody>
           <ModalFooter>
             <Button variant="primary" onClick={() => setShowSettings(false)}>Selesai</Button>
+          </ModalFooter>
+        </Modal>
+      )}
+
+      {/* ── MODAL AKSES PER USER (satu halaman) ── */}
+      {userEditPage && (
+        <Modal size="md" onClose={closeUserEditor} labelledBy="rpa-users-title">
+          <ModalHeader id="rpa-users-title" variant="default" title={`Akses per user — ${effectiveLabel(userEditPage)}`} onClose={closeUserEditor} />
+          <ModalBody>
+            <div className="rpa__set">
+              <p className="rpa__muted rpa__setNote">
+                Berlaku untuk user tertentu tanpa mengubah rolenya.
+                {(() => {
+                  const r = (rolesByPage[userEditPage] || []).filter(x => !ADMIN_ROLES.has(x.toUpperCase()))
+                  return r.length ? ` Saat ini halaman ini dibuka oleh role: ${r.map(formatRoleDisplay).join(', ')}.` : ' Saat ini belum ada role (selain Admin) yang membuka halaman ini.'
+                })()}
+              </p>
+
+              <div className="rpa__setHead rpa__setHead--gap">
+                <span className="rpa__setTitle"><i className="bi bi-person-check"></i> Beri akses ke user</span>
+              </div>
+              {draftAdd.length > 0 && (
+                <div className="rpa__chips">
+                  {draftAdd.map(id => (
+                    <span key={id} className="rpa__userChip rpa__userChip--add">
+                      {userName(id)}
+                      <button type="button" aria-label={`Hapus ${userName(id)}`} disabled={savingUsers} onClick={() => setDraftAdd(prev => prev.filter(x => x !== id))}><i className="bi bi-x"></i></button>
+                    </span>
+                  ))}
+                </div>
+              )}
+              <SearchableSelect options={userOptions} value={draftAdd} onChange={v => pickUsers(v, false)} placeholder="Cari nama, NIP, atau NISN…" itemLabel="pengguna" multiple showQuickActions={false} disabled={savingUsers} />
+
+              <div className="rpa__setHead rpa__setHead--gap">
+                <span className="rpa__setTitle rpa__setTitle--danger"><i className="bi bi-person-slash"></i> Kecualikan user — mengalahkan izin role</span>
+              </div>
+              {draftRemove.length > 0 && (
+                <div className="rpa__chips">
+                  {draftRemove.map(id => (
+                    <span key={id} className="rpa__userChip rpa__userChip--remove">
+                      {userName(id)}
+                      <button type="button" aria-label={`Hapus pengecualian ${userName(id)}`} disabled={savingUsers} onClick={() => setDraftRemove(prev => prev.filter(x => x !== id))}><i className="bi bi-x"></i></button>
+                    </span>
+                  ))}
+                </div>
+              )}
+              <SearchableSelect options={revokeOptions} value={draftRemove} onChange={v => pickUsers(v, true)} placeholder="Cari user yang dikecualikan…" itemLabel="pengguna" multiple showQuickActions={false} disabled={savingUsers} />
+              <p className="rpa__muted rpa__setNote">Admin tidak dapat dikecualikan. Langsung tersimpan saat Anda menekan Simpan, terpisah dari perubahan role.</p>
+            </div>
+          </ModalBody>
+          <ModalFooter>
+            <Button variant="cancel" onClick={closeUserEditor} disabled={savingUsers}>Batal</Button>
+            <Button variant="primary" icon="save" onClick={saveUserAccess} disabled={!userDraftDirty || savingUsers} isLoading={savingUsers}>
+              Simpan
+            </Button>
           </ModalFooter>
         </Modal>
       )}
@@ -914,6 +1143,29 @@ export default function RolePageAccessTab({ onDirtyChange }: { onDirtyChange?: (
           border-radius: 999px; padding: 2px 9px; font: inherit; font-size: 0.72rem; cursor: pointer;
         }
         .rpa__roleChip:hover { text-decoration: underline; }
+
+        /* Akses per user */
+        .rpa__userBtn {
+          display: inline-flex; align-items: center; gap: 3px; flex-shrink: 0;
+          border: 1px solid transparent; background: transparent; color: var(--n-muted, #94a3b8);
+          border-radius: 999px; padding: 1px 7px; font: inherit; font-size: 0.72rem; cursor: pointer;
+        }
+        .rpa__userBtn:hover:not(:disabled) { border-color: var(--n-primary, #1d6bf3); color: var(--n-primary, #1d6bf3); }
+        .rpa__userBtn.hasUsers { border-color: var(--n-border, #e2e8f0); color: var(--n-ink, #334155); }
+        .rpa__userBtn:disabled { opacity: .4; cursor: not-allowed; }
+        .rpa__userN { font-weight: 700; }
+        .rpa__userN--add { color: #047857; }
+        .rpa__userN--remove { color: #b91c1c; }
+        .rpa__chips { display: flex; flex-wrap: wrap; gap: 4px; }
+        .rpa__userChip {
+          display: inline-flex; align-items: center; gap: 4px; border-radius: 999px; padding: 2px 9px;
+          font-size: 0.72rem; white-space: nowrap;
+        }
+        .rpa__userChip--add { background: rgba(16, 185, 129, .12); color: #047857; }
+        .rpa__userChip--remove { background: rgba(239, 68, 68, .1); color: #b91c1c; text-decoration: line-through; }
+        .rpa__chips .rpa__userChip--remove { text-decoration: none; }
+        .rpa__userChip button { border: 0; background: transparent; color: inherit; padding: 0; cursor: pointer; line-height: 1; }
+        .rpa__setTitle--danger { color: #b91c1c; }
 
         /* Bilah simpan */
         .rpa__saveBar {

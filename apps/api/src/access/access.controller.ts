@@ -211,6 +211,28 @@ export class AccessController {
     return { ok: true };
   }
 
+  @Get('page-users')
+  @ApiOperation({ summary: 'Peta page_id → user tambahan / dikecualikan (users.page_overrides)' })
+  async pageUsers(@Request() req: any) {
+    assertAdmin(req);
+    return { map: await this.accessService.getPageUserOverrides() };
+  }
+
+  @Put('page-users/:pageId')
+  @ApiOperation({ summary: 'Ganti daftar user tambahan & dikecualikan untuk satu halaman' })
+  async setPageUsers(
+    @Request() req: any,
+    @Param('pageId') pageId: string,
+    @Body() body: { userIds?: Array<number | string>; revokedUserIds?: Array<number | string> },
+  ) {
+    assertAdmin(req);
+    await this.accessService.setPageUserOverrides(pageId, {
+      userIds: body?.userIds ?? [],
+      revokedUserIds: body?.revokedUserIds ?? [],
+    });
+    return { ok: true };
+  }
+
   @Get('theme-roles')
   @ApiOperation({ summary: 'Peta role → mode tema (ALL/LIGHT/DARK)' })
   async themeRoles() {

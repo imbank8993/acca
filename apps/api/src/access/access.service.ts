@@ -13,6 +13,14 @@ export interface PageOverrides {
   remove: string[];
 }
 
+export interface PageUserRef {
+  id: string;
+  nama: string;
+  nip: string;
+  role: string;
+  aktif: boolean;
+}
+
 export interface UserAccess {
   roles: string[];
   pageIds: string[];
@@ -629,6 +637,107 @@ export class AccessService {
     });
     this.roleCapsCache = null;
     this.forgetCapabilityOverrides();
+  }
+
+  // ── Akses halaman per user (users.page_overrides) ──────────────────────
+
+  /**
+   * Peta page_id → user yang diberi (add) / dikecualikan (remove) lewat
+   * `users.page_overrides`. Sumber yang sama dengan yang dibaca
+   * `resolveUserAccess`, jadi yang tampil di UI admin persis yang berlaku.
+   */
+  async getPageUserOverrides(): Promise<Record<string, { add: PageUserRef[]; remove: PageUserRef[] }>> {
+    const rows = await this.prisma.$queryRaw<Array<{ id: bigint; nama: string | null; nama_lengkap: string | null; nip: string | null; username: string | null; role: string | null; aktif: boolean | null; page_overrides: any }>>`
+      SELECT id, nama, nama_lengkap, nip, username, role, aktif, page_overrides
+      FROM public.users
+      WHERE page_overrides IS NOT NULL
+        AND jsonb_typeof(page_overrides::jsonb) = 'object'
+        AND (
+          (jsonb_typeof(page_overrides::jsonb -> 'add') = 'array' AND jsonb_array_length(page_overrides::jsonb -> 'add') > 0)
+          OR (jsonb_typeof(page_overrides::jsonb -> 'remove') = 'array' AND jsonb_array_length(page_overrides::jsonb -> 'remove') > 0)
+        )`;
+    const map: Record<string, { add: PageUserRef[]; remove: PageUserRef[] }> = {};
+    for (const u of rows) {
+      const ref: PageUserRef = {
+        id: u.id.toString(),
+        nama: u.nama_lengkap || u.nama || u.username || `User #${u.id}`,
+        nip: u.nip || u.username || '',
+        role: u.role || '',
+        aktif: u.aktif === true,
+      };
+      const o = parseOverrides(u.page_overrides);
+      new Set(o.add).forEach((p) => (map[p] ||= { add: [], remove: [] }).add.push(ref));
+      new Set(o.remove).forEach((p) => (map[p] ||= { add: [], remove: [] }).remove.push(ref));
+    }
+    return map;
+  }
+
+  /**
+   * Ganti seluruh daftar user tambahan & user yang dikecualikan untuk SATU
+   * halaman. Hanya entri halaman itu yang disentuh; isi `page_overrides`
+   * lain milik user (halaman lain, kunci lain) dibiarkan apa adanya.
+   */
+  async setPageUserOverrides(pageId: unknown, body: { userIds: unknown; revokedUserIds: unknown }): Promise<void> {
+    if (typeof pageId !== 'string' || !/^[a-z0-9][a-z0-9_-]{0,99}$/i.test(pageId.trim())) {
+      throw new BadRequestException('ID halaman tidak valid');
+    }
+    const page = pageId.trim();
+    const grants = this.capabilityUserIds(body.userIds ?? []);
+    const revokes = this.capabilityUserIds(body.revokedUserIds ?? []);
+    if (grants.some((id) => revokes.includes(id))) {
+      throw new BadRequestException('Pengguna tidak boleh sekaligus diberi akses dan dikecualikan');
+    }
+    const grantSet = new Set(grants.map(String));
+    const revokeSet = new Set(revokes.map(String));
+
+    await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRawUnsafe('SELECT pg_advisory_xact_lock(hashtext($1))::text', `access:page-users:${page}`);
+
+      const targets = await tx.public_users.findMany({
+        where: { id: { in: [...grants, ...revokes] } },
+        select: { id: true, role: true },
+      });
+      if (targets.length !== grants.length + revokes.length) {
+        throw new BadRequestException('Ada pengguna yang tidak ditemukan. Muat ulang daftar pengguna.');
+      }
+      // Admin tidak boleh dikecualikan: berisiko mengunci admin dari halaman
+      // pengaturan, sementara gerbang API tetap meloloskan admin.
+      if (targets.some((u) => revokeSet.has(u.id.toString()) && parseRoles(u.role || '').some((r) => ALWAYS_ALLOWED_THEME_ROLES.includes(r)))) {
+        throw new BadRequestException('Admin tidak dapat dikecualikan dari halaman');
+      }
+
+      // User yang saat ini menyebut halaman ini + user target baru.
+      const current = await tx.$queryRaw<Array<{ id: bigint }>>`
+        SELECT id FROM public.users
+        WHERE jsonb_typeof(page_overrides::jsonb) = 'object'
+          AND (
+            (jsonb_typeof(page_overrides::jsonb -> 'add') = 'array' AND (page_overrides::jsonb -> 'add') ? ${page})
+            OR (jsonb_typeof(page_overrides::jsonb -> 'remove') = 'array' AND (page_overrides::jsonb -> 'remove') ? ${page})
+          )`;
+      const ids = [...new Set([...current.map((r) => r.id.toString()), ...grantSet, ...revokeSet])].map((id) => BigInt(id));
+      if (!ids.length) return;
+
+      // Kunci baris supaya tidak bertabrakan dengan penulis lain (KIR, PTSP).
+      await tx.$queryRaw`SELECT id FROM public.users WHERE id::text = ANY(${ids.map(String)}::text[]) FOR UPDATE`;
+      const users = await tx.public_users.findMany({ where: { id: { in: ids } }, select: { id: true, page_overrides: true } });
+
+      for (const u of users) {
+        let o: any = u.page_overrides;
+        if (typeof o === 'string') { try { o = JSON.parse(o); } catch { o = {}; } }
+        if (!o || typeof o !== 'object' || Array.isArray(o)) o = {};
+        const add: string[] = Array.isArray(o.add) ? o.add.filter((x: unknown) => typeof x === 'string' && x !== page) : [];
+        const remove: string[] = Array.isArray(o.remove) ? o.remove.filter((x: unknown) => typeof x === 'string' && x !== page) : [];
+        const key = u.id.toString();
+        if (grantSet.has(key)) add.push(page);
+        if (revokeSet.has(key)) remove.push(page);
+
+        const before = parseOverrides(u.page_overrides);
+        const same = before.add.length === add.length && before.remove.length === remove.length
+          && add.every((p) => before.add.includes(p)) && remove.every((p) => before.remove.includes(p));
+        if (same) continue;
+        await tx.public_users.update({ where: { id: u.id }, data: { page_overrides: { ...o, add, remove } } });
+      }
+    });
   }
 
   async setRolePages(role: string, pageIds: string[]): Promise<void> {
