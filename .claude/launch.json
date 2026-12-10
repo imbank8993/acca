@@ -19,6 +19,12 @@
       "runtimeExecutable": "cmd",
       "runtimeArgs": ["/c", "npm", "--prefix", "D:\\[1] ACCA Project\\akademik-app", "run", "dev", "--", "-p", "3005"],
       "port": 3005
+    },
+    {
+      "name": "ruang-suara-preview",
+      "runtimeExecutable": "node",
+      "runtimeArgs": ["scratch/ruang-suara-preview/server.cjs"],
+      "port": 3099
     }
   ]
 }
