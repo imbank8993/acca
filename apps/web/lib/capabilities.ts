@@ -99,7 +99,7 @@ export const CAPABILITIES = {
         page: 'bank-data',
         label: 'Sertakan kolom sensitif',
         defaultRoles: ['ADMIN'],
-        description: 'NIK, kontak orang tua, alamat, dan nomor rekening pegawai. Tanpa ini, kolom bertanda mata-dicoret tidak pernah ikut walau admin menyalakannya',
+        description: 'NIK, No. HP/WA & email siswa maupun pegawai, nama dan No. HP orang tua, alamat, serta nomor rekening pegawai. Tanpa ini, kolom bertanda mata-dicoret tidak pernah ikut walau admin menyalakannya',
     },
     'bank_data.kelola': {
         page: 'bank-data',
