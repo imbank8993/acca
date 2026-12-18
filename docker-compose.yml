@@ -21,7 +21,7 @@ x-logging: &default-logging
 services:
   # ── 1. Backend REST API (NestJS) ─────────────────────────────────────────────
   acca-api:
-    image: ${ACCA_IMAGE_PREFIX:-ghcr.io/imbank8993/acca-new}-acca-api:${ACCA_IMAGE_TAG:-latest}
+    image: ${ACCA_IMAGE_PREFIX:-ghcr.io/imbank8993/acca}-acca-api:${ACCA_IMAGE_TAG:-latest}
     build:
       context: .
       dockerfile: apps/api/Dockerfile
@@ -51,7 +51,7 @@ services:
 
   # OCR bukti transfer memakai CPU/Tesseract di proses terpisah dari API utama.
   acca-ocr:
-    image: ${ACCA_IMAGE_PREFIX:-ghcr.io/imbank8993/acca-new}-acca-api:${ACCA_IMAGE_TAG:-latest}
+    image: ${ACCA_IMAGE_PREFIX:-ghcr.io/imbank8993/acca}-acca-api:${ACCA_IMAGE_TAG:-latest}
     build:
       context: .
       dockerfile: apps/api/Dockerfile
@@ -81,7 +81,7 @@ services:
 
   # ── 2. Frontend Application (Next.js) ────────────────────────────────────────
   acca-web:
-    image: ${ACCA_IMAGE_PREFIX:-ghcr.io/imbank8993/acca-new}-acca-web:${ACCA_IMAGE_TAG:-latest}
+    image: ${ACCA_IMAGE_PREFIX:-ghcr.io/imbank8993/acca}-acca-web:${ACCA_IMAGE_TAG:-latest}
     build:
       context: .
       dockerfile: apps/web/Dockerfile

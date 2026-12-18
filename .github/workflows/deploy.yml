@@ -95,7 +95,7 @@ jobs:
           script: |
             set -eu
             set +x
-            cd /www/wwwroot/acca-new
+            cd /www/wwwroot/acca
 
             echo "📥 Pull kode terbaru..."
             : "${DEPLOY_TOKEN:?Token deployment belum tersedia}"

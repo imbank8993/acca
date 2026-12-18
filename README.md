@@ -39,10 +39,10 @@ npm run build
 
 Push ke `main` menjalankan `.github/workflows/deploy.yml`:
 
-1. **build-images** — GitHub Actions membangun image `acca-api` dan `acca-web`, lalu menyimpannya di GHCR privat sebagai `ghcr.io/imbank8993/acca-new-<service>:<sha>` dan `:latest`. VPS tidak lagi membangun image, jadi CPU tidak penuh saat deploy (penting ketika ujian CBT berjalan di VPS yang sama).
+1. **build-images** — GitHub Actions membangun image `acca-api` dan `acca-web`, lalu menyimpannya di GHCR privat sebagai `ghcr.io/imbank8993/acca-<service>:<sha>` dan `:latest`. VPS tidak lagi membangun image, jadi CPU tidak penuh saat deploy (penting ketika ujian CBT berjalan di VPS yang sama).
 2. **deploy** — lewat SSH, VPS mengambil commit, `docker compose pull` image versi `<sha>` (login GHCR memakai token job, lalu logout), menandainya `:latest`, menjalankan pemeriksaan dan migrasi SQL dengan image tersebut, lalu `docker compose up -d --no-build`. Tiga versi terakhir per layanan disimpan untuk rollback.
 
-Rollback ke versi sebelumnya (di `/www/wwwroot/acca-new`; lihat tag yang tersedia dengan `docker images ghcr.io/imbank8993/acca-new-acca-api`):
+Rollback ke versi sebelumnya (di `/www/wwwroot/acca`; lihat tag yang tersedia dengan `docker images ghcr.io/imbank8993/acca-acca-api`):
 
 ```bash
 ACCA_IMAGE_TAG=<sha> docker compose up -d --no-build
