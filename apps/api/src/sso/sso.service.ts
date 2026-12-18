@@ -5,6 +5,7 @@ import {
   BadRequestException,
   BadGatewayException,
   HttpException,
+  InternalServerErrorException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 
@@ -91,9 +92,13 @@ export class SsoService {
     const wpEndpoint =
       this.configService.get<string>('WP_SSO_URL') ||
       'https://icgowa.sch.id/wp-json/acca/v1/sso/generate-link';
-    const wpSecret =
-      this.configService.get<string>('WP_SSO_SECRET') ||
-      'acca_sec_d83e20f49a15bc72901e4a68bf23dc58';
+    // Tanpa nilai default: secret lama pernah tertulis di repo publik.
+    const wpSecret = this.configService.get<string>('WP_SSO_SECRET') || '';
+    if (wpSecret.length < 32) {
+      throw new InternalServerErrorException(
+        'WP_SSO_SECRET belum dikonfigurasi di .env (minimal 32 karakter).',
+      );
+    }
     const redirectTo =
       this.configService.get<string>('WP_SSO_REDIRECT_TO') ||
       'https://icgowa.sch.id/wp-admin/';
